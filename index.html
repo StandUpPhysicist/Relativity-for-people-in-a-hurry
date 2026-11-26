@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>(Special?) Relativity for People in a Hurry</title>
+<style>
+  :root { --bg:#050507; --ink:#f4f1ec; --dim:#c9c5be; --peach:#e9cdb8; }
+  html, body { margin:0; height:100%; background:#000; overflow:hidden; font-family:"Avenir Next","Helvetica Neue",Arial,sans-serif; }
+  #stage { position:absolute; left:50%; top:50%; width:min(100vw, calc(100vh * 16 / 9)); aspect-ratio:16/9;
+           transform:translate(-50%,-50%); background:var(--bg); overflow:hidden; user-select:none; isolation:isolate; }
+  .hop { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; opacity:0; z-index:1; }
+  .hop.on { opacity:1; }
+  /* the slide = the real sky (bg picture) + its text/video layers; they fade in and out together */
+  #grp { position:absolute; inset:0; z-index:5; isolation:isolate; transition:opacity .22s ease; }
+  #grp.hide { opacity:0; }
+  #bg { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; }
+  .sl { position:absolute; inset:0; display:none; }          /* no transform/opacity here: keeps the blend modes working against #bg */
+  .sl.cur { display:block; }
+  .it { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; opacity:0;
+        transform:translateY(10px) scale(var(--z,1)); transition:opacity var(--fade,.6s) ease, transform var(--fade,.6s) ease; }
+  .it.show { opacity:1; transform:translateY(0) scale(var(--z,1)); }
+  .it.vid { mix-blend-mode:screen; transform:scale(var(--z,1)); transition:none; }   /* black in the clip = see-through to the sky */
+  .it.now { transition:none; }
+  .it.box { right:auto; bottom:auto; }                                                   /* positioned by left/top/width/height (set from story.js) */
+  .clip { position:absolute; overflow:hidden; }                                          /* the panel's rectangle: flying pictures are cut off at its edge */
+  .it.fly { opacity:1; transform:translateX(var(--fin,100%)); transition:transform .8s cubic-bezier(.45,0,.25,1); }
+  .it.fly.show { transform:translateX(0); }
+  .it.fly.gone { transform:translateX(var(--fout,-100%)); }
+  .it.fly.now { transition:none; }
+  #ui { position:absolute; left:0; right:0; bottom:0; z-index:10; padding:40px 2.2% 1.6%; display:flex; flex-direction:column; gap:10px;
+        opacity:1; transition:opacity .35s ease; background:linear-gradient(transparent, rgba(5,5,7,.55)); }
+  body.idle #ui, body.idle #hint { opacity:0; }
+  body.idle { cursor:none; }
+  #row { display:flex; align-items:center; gap:14px; color:var(--dim); font-size:clamp(11px,1.1vw,15px); letter-spacing:.04em; }
+  #dots { display:flex; gap:8px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:rgba(244,241,236,.28); cursor:pointer; border:0; padding:0; }
+  .dot.cur { background:var(--peach); }
+  #name { font-family:Georgia,"Times New Roman",serif; font-style:italic; color:var(--ink); }
+  #state { margin-left:auto; opacity:.8; }
+  #scrub { -webkit-appearance:none; appearance:none; width:100%; height:3px; background:rgba(244,241,236,.22); border-radius:2px; outline:none;
+           opacity:0; transition:opacity .2s; cursor:pointer; }
+  #scrub.show { opacity:1; }
+  #scrub::-webkit-slider-thumb { -webkit-appearance:none; width:11px; height:11px; border-radius:50%; background:var(--peach); border:0; }
+  #scrub::-moz-range-thumb { width:11px; height:11px; border-radius:50%; background:var(--peach); border:0; }
+  #hint { position:absolute; top:2.2%; right:2.2%; z-index:10; color:var(--dim); font-size:clamp(11px,1.05vw,14px); letter-spacing:.04em;
+          background:rgba(5,5,7,.55); padding:8px 12px; border-radius:6px; transition:opacity .5s ease; line-height:1.6; text-align:right; }
+  #hint b { color:var(--ink); font-weight:600; }
+  #toast { position:absolute; top:2.2%; left:2.2%; z-index:11; color:var(--dim); font-size:clamp(11px,1.05vw,14px); background:rgba(5,5,7,.7);
+           padding:8px 12px; border-radius:6px; opacity:0; transition:opacity .4s ease; pointer-events:none; }
+  #toast.show { opacity:1; }
+  #twk { position:absolute; display:none; z-index:6; pointer-events:none; }      /* a small canvas around the star, only while it twinkles; no blend mode (a full-screen blended canvas made the flights stutter) */
+  #err { position:absolute; inset:0; z-index:20; display:none; align-items:center; justify-content:center; color:var(--ink); text-align:center; padding:8%; font-size:18px; line-height:1.5; background:var(--bg); }
+</style>
+</head>
+<body class="idle">
+<div id="stage">
+  <div id="grp"><img id="bg" alt=""><div id="layers"></div></div>
+  <canvas id="twk"></canvas>
+  <div id="ui">
+    <input id="scrub" type="range" min="0" max="1000" value="0" step="1" aria-label="Scrub the video that is playing">
+    <div id="row"><div id="dots"></div><span id="name"></span><span id="state"></span></div>
+  </div>
+  <div id="hint"><b>Space</b> play / pause &nbsp;·&nbsp; <b>→</b> next (builds, then flies) &nbsp;·&nbsp; <b>←</b> back &nbsp;·&nbsp; <b>1–7</b> jump to a section &nbsp;·&nbsp; <b>E</b> ending: <span id="endlbl">medium</span> &nbsp;·&nbsp; <b>F</b> fullscreen</div>
+  <div id="toast"></div>
+  <div id="err"></div>
+</div>
+<script src="story.js"></script>
+<script>
+(function () {
+  "use strict";
+  /* ---- THE STORY (story.js, generated by source/gen_v4.py) ------------------------------------------------------
+     Each stop = a "bg" picture (the real sky at that spot, rendered) + items layered on top.
+       item.when  "start"  already there when the camera arrives (it is also on the 3D panel you see while flying in)
+                  "click"  appears on the next press of -> / Space / click, in order   (fade-in, or a video that plays)
+                  "auto"   appears by itself after arriving (item.delay ms, item.fade ms)
+       item.with  true     appears together with the click item before it (one click = one "step")
+       item.box   [x,y,w,h] fractions of the 1920x1080 slide: a picture / video placed on the panel (no box = a full-slide layer)
+       item.grp / item.kill   a step whose first item has kill:["g"] makes every shown item with grp "g" disappear (they are replaced)
+       item.anim  "fly"    the picture flies in from the right and, when replaced, out to the left (cut off at the panel edge)
+       item.audio true     the video's sound is on
+     v6: STORY.ends = the three endings (low / med / high TRUTH-star density; key E, or ?end=high): the last flight is media/hop4_<end>.mp4 and the
+         final picture stills/final_<end>.png.  STORY.twinkles = the four twinkling stars (drawn on a canvas, timed to the flight video).
+     Clip i goes from stop i to stop i+1 (media/<clip>.mp4; <clip>_rev.mp4 = the same clip backwards for "back").
+     zoom: a gallery panel fills 90% of the frame at rest, so its text layers are drawn at 90% to sit exactly on it. */
+  if (!window.STORY) { document.getElementById("err").textContent = "story.js is missing next to index.html"; document.getElementById("err").style.display = "flex"; return; }
+  var SLIDES = window.STORY.stops, CLIPS = window.STORY.clips;
+  var N = SLIDES.length;
+  var q = new URLSearchParams(location.search);
+  var ENDS = window.STORY.ends || ["low", "med", "high"], END_NAME = { low: "low density", med: "medium density", high: "high density" };
+  var END = q.get("end"); if (ENDS.indexOf(END) < 0) END = "med";
+  function clipKey(i) { return CLIPS[i] === "hop4" ? "hop4_" + END : CLIPS[i]; }          // the last flight depends on the chosen ending
+  function endBg() { return "stills/final_" + END + ".png"; }
+  var probe = document.createElement("video");
+  var ext = q.get("ext") || (probe.canPlayType('video/mp4; codecs="avc1.42E01E"') ? "mp4" : "webm");
+
+  var stage = document.getElementById("stage"), grp = document.getElementById("grp"), bg = document.getElementById("bg");
+  var layers = document.getElementById("layers"), scrub = document.getElementById("scrub"), dots = document.getElementById("dots");
+  var nameEl = document.getElementById("name"), stateEl = document.getElementById("state"), errEl = document.getElementById("err");
+  function fail(msg) { errEl.textContent = msg; errEl.style.display = "flex"; }
+
+  function mkVideo(src, cls) {
+    var v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = src; v.className = cls;
+    v.setAttribute("playsinline", ""); v.disablePictureInPicture = true;
+    v.addEventListener("error", function () { v._missing = true; });   // not rendered yet (or missing): handled where it is played
+    return v;
+  }
+
+  // clips: made on demand and kept in a small pool (a browser will not hold 80 videos at once)
+  var pool = {};
+  function clipVideo(i, dir) {
+    var key = clipKey(i) + (dir > 0 ? "" : "_rev");
+    if (!pool[key]) {
+      var v = mkVideo("media/" + key + "." + ext, "hop");
+      stage.insertBefore(v, grp); wireVideo(v); pool[key] = v; v._used = Date.now();
+    }
+    pool[key]._used = Date.now();
+    return pool[key];
+  }
+  function prefetch() {                 // the clips that can be played next from here
+    var want = {};
+    if (idx < N - 1) want[clipKey(idx)] = clipVideo(idx, 1);
+    if (idx > 0) want[clipKey(idx - 1) + "_rev"] = clipVideo(idx - 1, -1);
+    var keys = Object.keys(pool).sort(function (a, b) { return pool[b]._used - pool[a]._used; });
+    keys.slice(8).forEach(function (k) { if (!want[k] && pool[k] !== active) { pool[k].removeAttribute("src"); pool[k].load(); pool[k].remove(); delete pool[k]; } });
+  }
+  // slide layers
+  SLIDES.forEach(function (s, i) {
+    var box = document.createElement("div"); box.className = "sl"; layers.appendChild(box); s.box = box;
+    s.steps = []; s.killed = [];
+    var z = s.zoom || 1, clip = null;
+    s.items.forEach(function (it) {
+      var el;
+      if (it.video) { el = mkVideo(it.video + "." + ext, "it vid"); if (it.audio) { el.muted = false; el.volume = 0.85; } }
+      else { el = document.createElement("img"); el.className = "it"; el.src = it.src; el.alt = ""; }
+      el.style.setProperty("--z", it.box ? 1 : z);
+      if (it.fade) el.style.setProperty("--fade", it.fade + "ms");
+      var b = it.box;
+      if (it.anim === "fly" && b) {
+        if (!clip) {
+          clip = document.createElement("div"); clip.className = "clip";
+          clip.style.left = ((1 - z) / 2 * 100) + "%"; clip.style.top = ((1 - z) / 2 * 100) + "%";
+          clip.style.width = (z * 100) + "%"; clip.style.height = (z * 100) + "%";
+          box.appendChild(clip);
+        }
+        el.classList.add("fly", "box");
+        el.style.left = (b[0] * 100) + "%"; el.style.top = (b[1] * 100) + "%"; el.style.width = (b[2] * 100) + "%"; el.style.height = (b[3] * 100) + "%";
+        el.style.setProperty("--fin", ((1 - b[0]) / b[2] * 100) + "%");           // starts with its left edge at the panel's right edge
+        el.style.setProperty("--fout", (-(b[0] + b[2]) / b[2] * 100) + "%");      // leaves until its right edge is at the panel's left edge
+        clip.appendChild(el);
+      } else {
+        if (b) {
+          el.classList.add("box");
+          el.style.left = ((0.5 - z / 2 + b[0] * z) * 100) + "%"; el.style.top = ((0.5 - z / 2 + b[1] * z) * 100) + "%";
+          el.style.width = (b[2] * z * 100) + "%"; el.style.height = (b[3] * z * 100) + "%";
+        }
+        box.appendChild(el);
+      }
+      it.el = el; it.state = "pre";
+      if (it.when === "click") { if (it["with"] && s.steps.length) s.steps[s.steps.length - 1].push(it); else s.steps.push([it]); }
+    });
+    if (s.id === "final") s.bg = endBg();
+    new Image().src = s.bg;
+  });
+
+  var idx = 0, step = 0, active = null, activeKind = "", activeDir = 0, timers = [];
+
+  /* ---- item state helpers ---- */
+  function setState(it, st, instant) {                 // st: "pre" (not yet), "show", "gone" (replaced by a later step)
+    var el = it.el;
+    if (instant) { el.classList.add("now"); }
+    el.classList.toggle("show", st === "show");
+    if (it.anim === "fly") el.classList.toggle("gone", st === "gone");
+    if (instant) { void el.offsetWidth; el.classList.remove("now"); }
+    if (it.video && st !== "show") { try { el.pause(); el.currentTime = 0; } catch (e) {} }
+    it.state = st;
+  }
+  function setShown(it, on, instant) { setState(it, on ? "show" : "pre", instant); }
+  function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+
+  function applyStep(s, n, instant) {                  // one click: its items appear; the groups it replaces go away
+    var st = s.steps[n], killed = [];
+    st.forEach(function (it) {
+      (it.kill || []).forEach(function (g) {
+        s.items.forEach(function (o) { if (o.grp === g && (o.state === "show" || (o.state === "pre" && o.when === "auto")) && st.indexOf(o) < 0 && killed.indexOf(o) < 0) killed.push(o); });
+      });
+    });
+    killed.forEach(function (o) { setState(o, "gone", instant); });
+    s.killed[n] = killed;
+    st.forEach(function (it) { setState(it, "show", instant); });
+  }
+  function undoStep(s, n) {
+    s.steps[n].forEach(function (it) { setState(it, "pre", false); });
+    (s.killed[n] || []).forEach(function (o) { setState(o, "show", false); });
+    s.killed[n] = [];
+  }
+
+  function showSlide(i, mode) {                        // mode "initial": as the camera arrives; "final": all builds done
+    clearTimers();
+    if (active && activeKind === "build") { try { active.pause(); } catch (e) {} active = null; }
+    idx = i;
+    SLIDES.forEach(function (s, k) { s.box.classList.toggle("cur", k === i); });
+    var s = SLIDES[i];
+    s.killed = [];
+    s.items.forEach(function (it) { setState(it, (it.when === "start" || (mode === "final" && it.when === "auto")) ? "show" : "pre", true); });
+    if (mode === "final") {
+      for (var n = 0; n < s.steps.length; n++) applyStep(s, n, true);
+      s.items.forEach(function (it) {
+        if (it.state === "show" && it.video) { var v = it.el; var end = function () { try { v.currentTime = Math.max(0, (v.duration || 1) - 0.04); } catch (e) {} }; if (v.readyState >= 1) end(); else v.addEventListener("loadedmetadata", end, { once: true }); }
+      });
+    }
+    step = mode === "final" ? s.steps.length : 0;
+    prefetch();
+    if (mode !== "final") {
+      s.items.forEach(function (it) {
+        if (it.when === "auto") timers.push(setTimeout(function () { if (it.state === "pre") setShown(it, true, false); }, (it.delay || 0) + 260));
+      });
+    }
+    var im = new Image();
+    im.onload = function () { bg.src = s.bg; grp.classList.remove("hide"); ui(); };
+    im.onerror = function () { bg.removeAttribute("src"); grp.classList.remove("hide"); toast("Picture not rendered yet: " + s.bg); ui(); };
+    im.src = s.bg;
+    ui();
+  }
+
+  function ui() {
+    var s = SLIDES[idx];
+    nameEl.textContent = (idx + 1) + " / " + N + "  ·  " + s.name;
+    Array.prototype.forEach.call(dots.children, function (d, i) { d.classList.toggle("cur", SECS[i] === s.sec); });
+    var t = "";
+    if (active) t = active.paused ? "paused" : (activeKind === "hop" ? (activeDir > 0 ? "flying" : "flying back") : "playing");
+    else if (s.steps.length) t = step < s.steps.length ? "click " + step + " / " + s.steps.length : "ready to fly on";
+    stateEl.textContent = t;
+    scrub.classList.toggle("show", !!active);
+  }
+  var SECS = [], FIRST = {};
+  SLIDES.forEach(function (s, i) { if (!(s.sec in FIRST)) { FIRST[s.sec] = i; SECS.push(s.sec); } });
+  SECS.forEach(function (sec) {
+    var s = SLIDES[FIRST[sec]], b = document.createElement("button");
+    b.className = "dot"; b.title = s.name; b.setAttribute("aria-label", s.name);
+    b.addEventListener("click", function (e) { e.stopPropagation(); jump(FIRST[sec]); });
+    dots.appendChild(b);
+  });
+
+  var toastEl = document.getElementById("toast"), toastT, cutting = false;
+  function toast(msg) { toastEl.textContent = msg; toastEl.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(function () { toastEl.classList.remove("show"); }, 2600); }
+  function cut(dir, v, name) {                          // the clip is not there (yet): go straight to the next stop
+    if (v) { v.classList.remove("on"); }
+    active = null; grp.classList.add("hide");
+    toast("Flight \u201c" + name + "\u201d is not rendered yet \u2014 cutting straight to the next stop");
+    cutting = true;
+    setTimeout(function () { cutting = false; showSlide(idx + dir, dir > 0 ? "initial" : "final"); }, 150);
+  }
+
+  /* ---- flights ---- */
+  function fly(dir) {
+    if (active) return;
+    var h = dir > 0 ? idx : idx - 1;
+    if (h < 0 || h > N - 2) return;
+    var s = SLIDES[idx];
+    clearTimers();
+    if (dir > 0) { s.items.forEach(function (it) { if (it.when === "auto" && it.state === "pre") setShown(it, true, true); }); }    // leave in the "all done" state
+    else { s.items.forEach(function (it) { if (it.when === "auto") setShown(it, false, true); }); }           // reverse flight starts from the "just arrived" state
+    var v = clipVideo(h, dir), cname = CLIPS[h] + (dir > 0 ? "" : " (back)");
+    if (v._missing) { cut(dir, null, cname); return; }
+    active = v; activeKind = "hop"; activeDir = dir;
+    try { v.currentTime = 0; } catch (e) {}
+    v.classList.add("on");
+    var p = v.play();
+    var start = function () { grp.classList.add("hide"); ui(); };
+    if (p && p.then) p.then(start).catch(function () { if (v._missing || v.error) cut(dir, v, cname); else { active = null; v.classList.remove("on"); ui(); } });
+    else start();
+    v.onended = function () { landed(dir, v); };
+    ui();
+  }
+  function landed(dir, v) {
+    if (active !== v) return;
+    if (dir > 0) twkLanded(v);
+    active = null; scrub.value = 0;
+    showSlide(idx + dir, dir > 0 ? "initial" : "final");
+    setTimeout(function () { v.classList.remove("on"); }, 300);
+  }
+
+  /* ---- builds ---- */
+  function reveal(s) {
+    var n = step++;
+    applyStep(s, n, false);
+    var vids = s.steps[n].filter(function (it) { return it.video; });
+    if (vids.length) {
+      var it = vids[0], v = it.el;
+      if (v._missing || v.error) { toast("Video not found: " + it.video); ui(); return; }
+      try { v.currentTime = 0; } catch (e) {}
+      active = v; activeKind = "build"; activeDir = 1;
+      v.onended = function () { if (active === v) { active = null; ui(); } };
+      var p = v.play(); if (p && p.catch) p.catch(function () {});
+    }
+    ui();
+  }
+  function unreveal(s) {
+    var n = --step;
+    s.steps[n].forEach(function (it) { if (it.video && active === it.el) active = null; });
+    undoStep(s, n);
+    ui();
+  }
+
+  function next() {
+    if (cutting) return;
+    if (!active) twkKill();
+    if (active) { if (isFinite(active.duration)) { active.currentTime = Math.max(0, active.duration - 0.001); if (active.paused) active.play(); } return; }
+    var s = SLIDES[idx];
+    if (step < s.steps.length) reveal(s); else fly(1);
+  }
+  function prev() {
+    if (cutting || (active && activeKind === "hop")) return;
+    twkKill();
+    var s = SLIDES[idx];
+    if (active) { var v = active; active = null; try { v.pause(); } catch (e) {} step = Math.max(0, step); }
+    if (step > 0) unreveal(s); else fly(-1);
+  }
+  function toggle() {
+    if (active) { if (active.paused) active.play(); else active.pause(); ui(); } else next();
+  }
+  function jump(i) {
+    twkKill();
+    if (active) { try { active.pause(); } catch (e) {} active.classList.remove("on"); active.onended = null; active = null; }
+    grp.classList.add("hide");
+    setTimeout(function () { showSlide(Math.max(0, Math.min(N - 1, i)), "initial"); }, 120);
+  }
+
+  scrub.addEventListener("input", function (e) {
+    e.stopPropagation();
+    if (active && isFinite(active.duration)) active.currentTime = (scrub.value / 1000) * active.duration;
+  });
+  scrub.addEventListener("click", function (e) { e.stopPropagation(); });
+  function wireVideo(v) {
+    v.addEventListener("timeupdate", function () { if (v === active && isFinite(v.duration) && v.duration > 0) scrub.value = Math.round(1000 * v.currentTime / v.duration); });
+    v.addEventListener("pause", ui); v.addEventListener("play", ui);
+  }
+  SLIDES.forEach(function (s) { s.items.forEach(function (it) { if (it.video) wireVideo(it.el); }); });
+
+  document.addEventListener("keydown", function (e) {
+    var k = e.key;
+    if (k === " " || k === "Spacebar" || k === "Enter") { e.preventDefault(); toggle(); }
+    else if (k === "ArrowRight" || k === "ArrowDown" || k === "PageDown") { e.preventDefault(); next(); }
+    else if (k === "ArrowLeft" || k === "ArrowUp" || k === "PageUp") { e.preventDefault(); prev(); }
+    else if (k === "Home") { jump(0); }
+    else if (k === "End") { jump(N - 1); }
+    else if (k >= "1" && k <= String(SECS.length)) { jump(FIRST[SECS[parseInt(k, 10) - 1]]); }
+    else if (k === "e" || k === "E") { cycleEnd(); }
+    else if (k === "f" || k === "F") {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else (document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen).call(document.documentElement);
+    }
+    wake();
+  });
+  stage.addEventListener("click", function () { toggle(); wake(); });
+
+  var idleT;
+  function wake() { document.body.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(function () { document.body.classList.add("idle"); }, 2800); }
+  document.addEventListener("mousemove", wake);
+  wake();
+
+  /* ---- the ending (E): low / medium / high density of the TRUTH stars ---- */
+  var endLbl = document.getElementById("endlbl");
+  endLbl.textContent = END_NAME[END];
+  function cycleEnd() {
+    if (active && activeKind === "hop") { toast("Press E when the flight has finished"); return; }
+    END = ENDS[(ENDS.indexOf(END) + 1) % ENDS.length];
+    endLbl.textContent = END_NAME[END];
+    var fs = SLIDES[N - 1];
+    fs.bg = endBg();
+    var im = new Image();
+    im.onload = function () { if (idx === N - 1) bg.src = fs.bg; };
+    im.onerror = function () { if (idx === N - 1) toast("Picture not rendered yet: " + fs.bg); };
+    im.src = fs.bg;
+    prefetch();
+    toast("Ending: " + END_NAME[END] + "  (E to change)");
+  }
+
+  /* ---- twinkling stars: STORY.twinkles = [{clip, at | lead, dur, x, y}], drawn on a canvas and timed to the flight video.
+          at   = seconds into the clip where it starts;  lead = starts this many seconds before the clip ends and goes on after landing.
+          Forward flights only.  Pressing a key while one is twinkling fades it out. ---- */
+  var TWK = (q.get("twinkle") === "0") ? [] : (window.STORY.twinkles || []), TWBY = {};      // ?twinkle=0 switches the twinkles off (to test the playback without them)
+  var FLASH = parseFloat(q.get("flash")); if (!(FLASH >= 0.3 && FLASH <= 6)) FLASH = 1.0;            // v6.3: one flash instead of 4 s of twinkling; ?flash=0.6 shortens it, ?flash=2 lengthens it
+  var RISE = Math.min(0.1, FLASH * 0.15);
+  TWK.forEach(function (ev) { ev.dur = FLASH; if (ev.lead != null) ev.lead = 0.3; TWBY[ev.clip] = ev; });   // arrival flashes: start 0.3 s before landing (peak just as the picture settles)
+  var twk = document.getElementById("twk"), tctx = twk.getContext("2d"), cont = null, ghost = null, twkForce = null;
+  function twkLanded(v) {
+    var ev = TWBY[CLIPS[idx]];
+    if (ev && ev.lead != null && isFinite(v.duration)) cont = { ev: ev, t0: Math.min(ev.lead, v.duration), ms: performance.now() };
+  }
+  function twkState() {
+    if (twkForce) return twkForce;
+    if (active && activeKind === "hop" && activeDir > 0) {
+      var ev = TWBY[CLIPS[idx]];
+      if (ev && isFinite(active.duration)) {
+        var start = ev.at != null ? ev.at : Math.max(0, active.duration - ev.lead);
+        var t = active.currentTime - start;
+        if (t >= 0 && t < ev.dur) return { ev: ev, t: t };
+      }
+      return null;
+    }
+    if (cont) {
+      var t2 = cont.t0 + (performance.now() - cont.ms) / 1000;
+      if (t2 < cont.ev.dur) return { ev: cont.ev, t: t2 };
+      cont = null;
+    }
+    return null;
+  }
+  function twkKill() {
+    var st = twkState();
+    if (st && !twkForce) ghost = { ev: st.ev, t: st.t, ms: performance.now() };
+    cont = null;
+  }
+  function sstep(a, b, x) { x = Math.min(1, Math.max(0, (x - a) / (b - a))); return x * x * (3 - 2 * x); }
+  function scint(t, ph) {                                  // brightness 0.22 .. 1: a slow swell, quick flicker and a few sharp flashes
+    var a = Math.sin(6.283 * 1.6 * t + ph), b = Math.sin(6.283 * 4.1 * t + 2.0 * ph + 1.3), c = Math.sin(6.283 * 9.3 * t + 3.0 * ph);
+    var v = 0.5 + 0.28 * a + 0.15 * b + 0.07 * c;
+    var f = Math.pow(Math.max(0, Math.sin(6.283 * 0.85 * t + ph + 0.4)), 10);
+    return Math.min(1, 0.22 + 0.55 * v * v + 0.75 * f);
+  }
+  function drawStar(x, y, k, e, s) {
+    var C = "255,250,242";
+    tctx.globalCompositeOperation = "lighter";
+    var R = k * (24 + 24 * s), g = tctx.createRadialGradient(x, y, 0, x, y, R);            // soft glow
+    g.addColorStop(0, "rgba(" + C + "," + (0.34 * e * s) + ")"); g.addColorStop(0.35, "rgba(" + C + "," + (0.10 * e * s) + ")"); g.addColorStop(1, "rgba(" + C + ",0)");
+    tctx.fillStyle = g; tctx.beginPath(); tctx.arc(x, y, R, 0, 6.2832); tctx.fill();
+    for (var q = 0; q < 8; q++) {                                                          // diffraction spikes: 4 long (cross), 4 short (diagonal)
+      var long_ = q < 4, L = k * (long_ ? (30 + 84 * s) : (12 + 30 * s)) * (0.45 + 0.55 * e), w = k * (long_ ? 1.5 : 1.0) * (0.7 + 0.5 * s);
+      tctx.save(); tctx.translate(x, y); tctx.rotate(q < 4 ? q * Math.PI / 2 : Math.PI / 4 + (q - 4) * Math.PI / 2);
+      var sg = tctx.createLinearGradient(0, 0, L, 0);
+      sg.addColorStop(0, "rgba(" + C + "," + ((long_ ? 0.9 : 0.5) * e * (0.4 + 0.6 * s)) + ")"); sg.addColorStop(0.3, "rgba(" + C + "," + ((long_ ? 0.32 : 0.16) * e * s) + ")"); sg.addColorStop(1, "rgba(" + C + ",0)");
+      tctx.fillStyle = sg; tctx.beginPath(); tctx.moveTo(0, -w); tctx.lineTo(L, 0); tctx.lineTo(0, w); tctx.closePath(); tctx.fill(); tctx.restore();
+    }
+    var r = k * (2.2 + 2.2 * s), cg = tctx.createRadialGradient(x, y, 0, x, y, r * 2.2);    // bright core
+    cg.addColorStop(0, "rgba(255,255,255," + (e * (0.6 + 0.4 * s)) + ")"); cg.addColorStop(0.45, "rgba(" + C + "," + (0.8 * e * s) + ")"); cg.addColorStop(1, "rgba(" + C + ",0)");
+    tctx.fillStyle = cg; tctx.beginPath(); tctx.arc(x, y, r * 2.2, 0, 6.2832); tctx.fill();
+  }
+  var twkRun = false, twkShown = false, twkKey = "";
+  function twkBox(ev) {                                    // the small canvas: a square around the star, big enough for the longest spike (114 px at 1920 wide)
+    var W = stage.clientWidth, H = stage.clientHeight, dpr = Math.min(window.devicePixelRatio || 1, 2), k0 = W / 1920;
+    var key = [ev.x, ev.y, W, H, dpr].join();
+    var half = Math.ceil(125 * k0), px = Math.round(2 * half * dpr), L = Math.round(ev.x * W - half), T = Math.round(ev.y * H - half);
+    if (key !== twkKey) {
+      twkKey = key;
+      twk.style.left = L + "px"; twk.style.top = T + "px";
+      twk.style.width = twk.style.height = (2 * half) + "px";
+      twk.width = twk.height = px;
+    }
+    return { cx: (ev.x * W - L) * dpr, cy: (ev.y * H - T) * dpr, k: k0 * dpr };           // the star sits exactly where it did on the full-screen canvas
+  }
+  function twkStop() { twkRun = false; if (twkShown) { twkShown = false; twk.style.display = "none"; tctx.clearRect(0, 0, twk.width, twk.height); } }
+  function twkFrame() {
+    var st = twkState(), fade = 1, now = performance.now();
+    if (!st && ghost) {
+      fade = 1 - (now - ghost.ms) / 250;
+      if (fade <= 0) ghost = null; else st = { ev: ghost.ev, t: ghost.t + (now - ghost.ms) / 1000 };
+    }
+    if (!st) { twkStop(); return; }
+    requestAnimationFrame(twkFrame);
+    var ev = st.ev, t = st.t, e = sstep(0, RISE, t) * Math.pow(1 - sstep(RISE, ev.dur, t), 1.3) * fade;       // snaps up in 0.1 s, then dies away
+    if (e <= 0.002) { if (twkShown) { twkShown = false; twk.style.display = "none"; } return; }
+    var g = twkBox(ev);
+    if (!twkShown) { twk.style.display = "block"; twkShown = true; }
+    tctx.clearRect(0, 0, twk.width, twk.height);
+    drawStar(g.cx, g.cy, g.k, e, 0.35 + 0.65 * e);              // the star is biggest at the peak and shrinks as it goes
+  }
+  setInterval(function () { if (!twkRun && (twkState() || ghost)) { twkRun = true; requestAnimationFrame(twkFrame); } }, 30);    // idle: only this cheap check, ~30 times a second
+
+  showSlide(0, "initial");
+  window.__lecture = {
+    get idx() { return idx; }, get step() { return step; }, get busy() { return !!active || cutting; },
+    shown: function () { return SLIDES[idx].items.map(function (it) { return it.el.classList.contains("show") ? 1 : 0; }); },
+    next: next, prev: prev, jump: jump, toggle: toggle,
+    end: function () { return END; }, cycleEnd: cycleEnd,
+    twinkle: function (i, t) { twkForce = (i == null || !TWK[i]) ? null : { ev: TWK[i], t: t }; }          // test hook: draw twinkle i at time t
+  };
+})();
+</script>
+</body>
+</html>
