@@ -1,6 +1,10 @@
 # (Special?) Relativity for People in a Hurry
 
-**An interactive 3D lecture on special relativity, flown through around a black hole.**
+**▶ Watch it live: [standupphysicist.github.io/Relativity-for-people-in-a-hurry](https://standupphysicist.github.io/Relativity-for-people-in-a-hurry/)** (works in any desktop browser; press **F** for full screen)
+
+**Note: this flythrough is only a companion to the live lecture. It holds the slides and animations, not the talk itself, so it does not give the full picture of the lecture.**
+
+**An interactive 3D companion to a public lecture on special relativity, flown through around a black hole.**
 
 Public lecture by **Bhanu Pranav Challa** · LAB Session 4, Hyderabad · 25 October 2026
 
